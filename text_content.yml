@@ -40,3 +40,6 @@ experiment_end: |
 
 # Error messages
 escape_message: "Abbruch durch Benutzer (ESC) – speichere Daten und beende..."
+
+# False early press warning
+too_early_warning: "Zu früh!\nBitte warten Sie auf das Zielsymbol."

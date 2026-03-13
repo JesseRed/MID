@@ -195,11 +195,24 @@ def main():
         "participant","session","timestamp","block","trial_index","condition",
         "valence","magnitude","target_ms_pre","target_ms_final","rt_ms","hit",
         "pause1_ms","pause2_ms","pause3_ms","cue_ms","feedback_ms",
-        "points_change","points_total","key_pressed","rscore_scope","rscore_value"
+        "points_change","points_total","key_pressed","rscore_scope","rscore_value",
+        "trial_type"
     ]
     csv_file = open(csv_path, "w", newline="", encoding="utf-8")
     writer = csv.writer(csv_file)
     writer.writerow(csv_headers)
+
+    # Warning stim for false early presses
+    warning_stim = visual.TextStim(
+        win,
+        text=cfg['text'].get('too_early_warning', 'Zu früh!\nBitte warten Sie auf das Zielsymbol.'),
+        color='#FF4444',
+        height=cfg['visuals']['text_font_height'] * 1.5,
+        font=cfg['win']['font'],
+        wrapWidth=1.2,
+        bold=True,
+        alignText='center'
+    )
 
     def check_escape():
         if 'escape' in event.getKeys():
@@ -289,132 +302,183 @@ def main():
         nonlocal points_total
         meta = cond_meta[cond_label]
         stair = cond_stair[cond_label]
+        fp_enabled = cfg.get('false_press', {}).get('enabled', True)
+        fp_warning_sec = cfg.get('false_press', {}).get('warning_ms', 1500) / 1000.0
+        resp_keys = cfg['task']['resp_keys']
 
-        # Timing from config
-        cue_ms = int(cfg['timings']['cue_ms'])
-        p1_lo, p1_hi = cfg['timings']['pause1_ms_range']
-        p2_lo, p2_hi = cfg['timings']['pause2_ms_range']
-        p3_lo, p3_hi = cfg['timings']['pause3_ms_range']
-        fb_ms = int(cfg['timings']['feedback_ms'])
+        while True:
+            # Timing from config — re-jittered on each retry attempt
+            cue_ms = int(cfg['timings']['cue_ms'])
+            p1_lo, p1_hi = cfg['timings']['pause1_ms_range']
+            p2_lo, p2_hi = cfg['timings']['pause2_ms_range']
+            p3_lo, p3_hi = cfg['timings']['pause3_ms_range']
+            fb_ms = int(cfg['timings']['feedback_ms'])
 
-        # Jitters
-        pause1_ms = int(uniform_jitter(p1_lo, p1_hi))
-        pause2_ms = int(uniform_jitter(p2_lo, p2_hi))
-        pause3_ms = int(uniform_jitter(p3_lo, p3_hi))
+            pause1_ms = int(uniform_jitter(p1_lo, p1_hi))
+            pause2_ms = int(uniform_jitter(p2_lo, p2_hi))
+            pause3_ms = int(uniform_jitter(p3_lo, p3_hi))
 
-        # ITI/pause1
-        fixation.draw(); win.flip(); core.wait(pause1_ms / 1000.0); check_escape()
+            # Target duration from staircase
+            target_ms_pre = stair.get_ms()
 
-        # Cue
-        cue_images[cond_label].draw(); win.flip(); core.wait(cue_ms / 1000.0); check_escape()
-
-        # Anticipation == pause2
-        fixation.draw(); win.flip(); core.wait(pause2_ms / 1000.0); check_escape()
-
-        # Target duration from staircase
-        target_ms_pre = stair.get_ms()
-
-        # R-Score rule
-        rscore_value = ''
-        if cfg['rscore']['enabled']:
-            if isinstance(rscore_hist, dict):  # per_condition
-                hist = rscore_hist[cond_label]
-                if len(hist) > 0:
-                    r = 100.0 * (sum(hist) / len(hist))
-                    rscore_value = f"{r:.1f}"
-                    if r > cfg['rscore']['threshold']:
-                        target_ms = max(cfg['staircase']['min_ms'], int(target_ms_pre * cfg['rscore']['scale']))
+            # R-Score rule
+            rscore_value = ''
+            if cfg['rscore']['enabled']:
+                if isinstance(rscore_hist, dict):  # per_condition
+                    hist = rscore_hist[cond_label]
+                    if len(hist) > 0:
+                        r = 100.0 * (sum(hist) / len(hist))
+                        rscore_value = f"{r:.1f}"
+                        if r > cfg['rscore']['threshold']:
+                            target_ms = max(cfg['staircase']['min_ms'], int(target_ms_pre * cfg['rscore']['scale']))
+                        else:
+                            target_ms = target_ms_pre
                     else:
                         target_ms = target_ms_pre
-                else:
-                    target_ms = target_ms_pre
-            else:  # global
-                if len(rscore_hist) > 0:
-                    r = 100.0 * (sum(rscore_hist) / len(rscore_hist))
-                    rscore_value = f"{r:.1f}"
-                    if r > cfg['rscore']['threshold']:
-                        target_ms = max(cfg['staircase']['min_ms'], int(target_ms_pre * cfg['rscore']['scale']))
+                else:  # global
+                    if len(rscore_hist) > 0:
+                        r = 100.0 * (sum(rscore_hist) / len(rscore_hist))
+                        rscore_value = f"{r:.1f}"
+                        if r > cfg['rscore']['threshold']:
+                            target_ms = max(cfg['staircase']['min_ms'], int(target_ms_pre * cfg['rscore']['scale']))
+                        else:
+                            target_ms = target_ms_pre
                     else:
                         target_ms = target_ms_pre
-                else:
-                    target_ms = target_ms_pre
-        else:
-            target_ms = target_ms_pre
+            else:
+                target_ms = target_ms_pre
 
-        # respect per-condition max and global max
-        per_max = cfg['staircase']['per_condition_max_ms'].get(cond_label, None)
-        max_cap = per_max if per_max is not None else cfg['staircase']['max_ms']
-        target_ms = min(target_ms, max_cap)
+            # Respect per-condition max and global max
+            per_max = cfg['staircase']['per_condition_max_ms'].get(cond_label, None)
+            max_cap = per_max if per_max is not None else cfg['staircase']['max_ms']
+            target_ms = min(target_ms, max_cap)
 
-        # Target + response
-        event.clearEvents()
-        rt = None; keyname = None
-        clock = core.Clock()  # Start timing BEFORE flip
-        target_stim.draw(); win.flip()
-        tgt_sec = target_ms / 1000.0
-        
-        while clock.getTime() < tgt_sec:
-            # Check for ALL keys including escape
-            all_keys = event.getKeys()
-            if all_keys:
-                for key in all_keys:
-                    if key == 'escape':
-                        check_escape()  # Handle escape
-                    elif key == 'space' or key in cfg['task']['resp_keys']:
-                        keyname = key
-                        rt_sec = clock.getTime()
-                        rt = int(rt_sec * 1000.0)
+            # Helper: poll for false press during a phase; returns (detected, rt_ms, key)
+            def _wait_guarded(draw_fn, duration_sec):
+                draw_fn()
+                event.clearEvents()
+                fp_clock = core.Clock()
+                while fp_clock.getTime() < duration_sec:
+                    keys = event.getKeys(keyList=['escape'] + resp_keys)
+                    for k in keys:
+                        if k == 'escape':
+                            check_escape()
+                        else:
+                            return True, int(fp_clock.getTime() * 1000), k
+                    core.wait(0.0001)
+                return False, None, None
+
+            def _log_fp(trial_type, fp_rt, fp_key):
+                writer.writerow([
+                    exp_info["participant"], exp_info["session"], timestamp(),
+                    block_idx, trial_idx, cond_label,
+                    meta["valence"], meta["magnitude"], target_ms_pre, target_ms,
+                    fp_rt, 0,
+                    pause1_ms, pause2_ms, pause3_ms, cue_ms, fb_ms,
+                    0, points_total, fp_key,
+                    cfg['rscore']['scope'], rscore_value,
+                    trial_type
+                ])
+
+            # Phase 1: ITI/pause1 — guarded for false early presses
+            fp_detected, fp_rt, fp_key = _wait_guarded(
+                lambda: (fixation.draw(), win.flip()),
+                pause1_ms / 1000.0
+            )
+            if fp_enabled and fp_detected:
+                _log_fp('false_press_pause1', fp_rt, fp_key)
+                warning_stim.draw(); win.flip()
+                core.wait(fp_warning_sec); check_escape()
+                continue
+
+            # Phase 2: Cue — guarded for false early presses
+            fp_detected, fp_rt, fp_key = _wait_guarded(
+                lambda: (cue_images[cond_label].draw(), win.flip()),
+                cue_ms / 1000.0
+            )
+            if fp_enabled and fp_detected:
+                _log_fp('false_press_cue', fp_rt, fp_key)
+                warning_stim.draw(); win.flip()
+                core.wait(fp_warning_sec); check_escape()
+                continue
+
+            # Phase 3: Anticipation/pause2 — guarded for false early presses
+            fp_detected, fp_rt, fp_key = _wait_guarded(
+                lambda: (fixation.draw(), win.flip()),
+                pause2_ms / 1000.0
+            )
+            if fp_enabled and fp_detected:
+                _log_fp('false_press_pause2', fp_rt, fp_key)
+                warning_stim.draw(); win.flip()
+                core.wait(fp_warning_sec); check_escape()
+                continue
+
+            # Phase 4: Target + response
+            event.clearEvents()
+            rt = None; keyname = None
+            clock = core.Clock()
+            target_stim.draw(); win.flip()
+            tgt_sec = target_ms / 1000.0
+
+            while clock.getTime() < tgt_sec:
+                all_keys = event.getKeys()
+                if all_keys:
+                    for key in all_keys:
+                        if key == 'escape':
+                            check_escape()
+                        elif key == 'space' or key in cfg['task']['resp_keys']:
+                            keyname = key
+                            rt = int(clock.getTime() * 1000.0)
+                            break
+                    if rt is not None:
                         break
-                if rt is not None:
-                    break
-            core.wait(0.0001)  # Very short wait for better responsiveness
+                core.wait(0.0001)
 
-        # Target off
-        fixation.draw(); win.flip()
+            # Target off
+            fixation.draw(); win.flip()
 
-        # Hit criterion
-        hit = (rt is not None and rt <= target_ms)
+            # Hit criterion
+            hit = (rt is not None and rt <= target_ms)
 
-        # Feedback
-        delta_points = meta["points_hit"] if hit else meta["points_miss"]
-        points_total += delta_points
-        stair.update(hit)
+            # Feedback
+            delta_points = meta["points_hit"] if hit else meta["points_miss"]
+            points_total += delta_points
+            stair.update(hit)
 
-        # Show performance feedback image first
-        perf_key = "hit" if hit else "miss"
-        performance_feedback_images[perf_key].draw(); win.flip(); core.wait(fb_ms / 1000.0); check_escape()
-        
-        # Show monetary feedback image second
-        # If miss (negative performance), always show 0 points feedback regardless of condition
-        if not hit:
-            # Use the neutral (0 points) monetary feedback image for misses
-            monetary_feedback_images["NEUTRAL"].draw()
-            monetary_gain_text["NEUTRAL"].draw()  # Show "+0 Cent" text ON TOP
-            win.flip(); core.wait(fb_ms / 1000.0); check_escape()
-        else:
-            # Show condition-specific monetary feedback for hits
-            monetary_feedback_images[cond_label].draw()
-            monetary_gain_text[cond_label].draw()  # Show gain text ON TOP (e.g., "+30 Cent")
-            win.flip(); core.wait(fb_ms / 1000.0); check_escape()
+            # Show performance feedback image
+            perf_key = "hit" if hit else "miss"
+            performance_feedback_images[perf_key].draw(); win.flip(); core.wait(fb_ms / 1000.0); check_escape()
 
-        # Pause3 (post-feedback)
-        fixation.draw(); win.flip(); core.wait(pause3_ms / 1000.0); check_escape()
+            # Show monetary feedback image
+            if not hit:
+                monetary_feedback_images["NEUTRAL"].draw()
+                monetary_gain_text["NEUTRAL"].draw()
+                win.flip(); core.wait(fb_ms / 1000.0); check_escape()
+            else:
+                monetary_feedback_images[cond_label].draw()
+                monetary_gain_text[cond_label].draw()
+                win.flip(); core.wait(fb_ms / 1000.0); check_escape()
 
-        # Update R-Score history
-        if isinstance(rscore_hist, dict):
-            rscore_hist[cond_label].append(1 if hit else 0)
-        else:
-            rscore_hist.append(1 if hit else 0)
+            # Pause3 (post-feedback)
+            fixation.draw(); win.flip(); core.wait(pause3_ms / 1000.0); check_escape()
 
-        # Log
-        writer.writerow([
-            exp_info["participant"], exp_info["session"], timestamp(), block_idx, trial_idx, cond_label,
-            meta["valence"], meta["magnitude"], target_ms_pre, target_ms,
-            rt if rt is not None else "", int(hit),
-            pause1_ms, pause2_ms, pause3_ms, cue_ms, fb_ms,
-            delta_points, points_total, keyname or "",
-            cfg['rscore']['scope'], rscore_value
-        ])
+            # Update R-Score history
+            if isinstance(rscore_hist, dict):
+                rscore_hist[cond_label].append(1 if hit else 0)
+            else:
+                rscore_hist.append(1 if hit else 0)
+
+            # Log valid trial
+            writer.writerow([
+                exp_info["participant"], exp_info["session"], timestamp(), block_idx, trial_idx, cond_label,
+                meta["valence"], meta["magnitude"], target_ms_pre, target_ms,
+                rt if rt is not None else "", int(hit),
+                pause1_ms, pause2_ms, pause3_ms, cue_ms, fb_ms,
+                delta_points, points_total, keyname or "",
+                cfg['rscore']['scope'], rscore_value,
+                'valid'
+            ])
+            break
 
     # Practice
     if cfg['task']['practice_trials'] > 0:

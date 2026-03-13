@@ -115,7 +115,8 @@ function setupExperiment() {
         ['participant', 'session', 'timestamp', 'block', 'trial_index', 'condition',
          'valence', 'magnitude', 'target_ms_pre', 'target_ms_final', 'rt_ms', 'hit',
          'pause1_ms', 'pause2_ms', 'pause3_ms', 'cue_ms', 'feedback_ms',
-         'points_change', 'points_total', 'key_pressed', 'rscore_scope', 'rscore_value']
+         'points_change', 'points_total', 'key_pressed', 'rscore_scope', 'rscore_value',
+         'trial_type']
     ];
 }
 
@@ -156,103 +157,141 @@ async function runExperiment() {
 async function runTrial(trialIdx, blockIdx, condLabel) {
     const meta = condMeta[condLabel];
     const stair = condStaircase[condLabel];
-    
-    // Get timing
-    const cueMs = config.timings.cue_ms;
-    const pause1Ms = uniformJitter(config.timings.pause1_ms_range);
-    const pause2Ms = uniformJitter(config.timings.pause2_ms_range);
-    const pause3Ms = uniformJitter(config.timings.pause3_ms_range);
-    const feedbackMs = config.timings.feedback_ms;
-    
-    // Get target duration
-    let targetMs = stair.getCurrentDuration();
-    const targetMsPre = targetMs;
-    
-    // Apply R-Score if enabled
-    let rscoreValue = null;
-    if (config.rscore.enabled) {
-        const hist = config.rscore.scope === 'per_condition' ? rscoreHist[condLabel] : rscoreHist;
-        if (hist.length >= config.rscore.window) {
-            const recentHits = hist.slice(-config.rscore.window);
-            rscoreValue = (recentHits.reduce((a, b) => a + b, 0) / recentHits.length) * 100;
-            if (rscoreValue >= config.rscore.threshold) {
-                targetMs = Math.round(targetMs * config.rscore.scale);
+    const fpEnabled = (config.false_press?.enabled !== false);
+    const fpWarningMs = config.false_press?.warning_ms ?? 1500;
+    const warningText = textContent.too_early_warning || 'Zu früh!\nBitte warten Sie auf das Zielsymbol.';
+    const cueImage = config.visuals.cue_images[meta.magnitude.toString()];
+
+    while (true) {
+        // Re-jitter timing on each attempt
+        const cueMs = config.timings.cue_ms;
+        const pause1Ms = uniformJitter(config.timings.pause1_ms_range);
+        const pause2Ms = uniformJitter(config.timings.pause2_ms_range);
+        const pause3Ms = uniformJitter(config.timings.pause3_ms_range);
+        const feedbackMs = config.timings.feedback_ms;
+
+        // Get target duration
+        let targetMs = stair.getCurrentDuration();
+        const targetMsPre = targetMs;
+
+        // Apply R-Score if enabled
+        let rscoreValue = null;
+        if (config.rscore.enabled) {
+            const hist = config.rscore.scope === 'per_condition' ? rscoreHist[condLabel] : rscoreHist;
+            if (hist.length >= config.rscore.window) {
+                const recentHits = hist.slice(-config.rscore.window);
+                rscoreValue = (recentHits.reduce((a, b) => a + b, 0) / recentHits.length) * 100;
+                if (rscoreValue >= config.rscore.threshold) {
+                    targetMs = Math.round(targetMs * config.rscore.scale);
+                }
             }
         }
-    }
-    
-    // Respect max
-    const perMax = config.staircase.per_condition_max_ms[condLabel];
-    const maxCap = perMax !== undefined ? perMax : config.staircase.max_ms;
-    targetMs = Math.min(targetMs, maxCap);
-    
-    // Phase 1: Cue
-    const cueImage = config.visuals.cue_images[meta.magnitude.toString()];
-    await showImage(cueImage, cueMs);
-    
-    // Phase 2: Pause 1
-    await showFixation(pause1Ms);
-    
-    // Phase 3: Target + Response
-    const responseData = await showTargetAndGetResponse(targetMs);
-    const rt = responseData.rt;
-    const keyname = responseData.key;
-    
-    // Phase 4: Pause 2
-    await showFixation(pause2Ms);
-    
-    // Determine hit/miss
-    const hit = rt !== null && rt < targetMs;
-    
-    // Update staircase
-    stair.update(hit);
-    
-    // Calculate points
-    let deltaPoints = 0;
-    if (hit) {
-        deltaPoints = meta.pointsHit;
-    } else {
-        deltaPoints = meta.pointsMiss;
-    }
-    pointsTotal += deltaPoints;
-    
-    // Phase 5: Performance Feedback
-    const perfImage = hit ? 
-        config.visuals.performance_feedback_images.hit : 
-        config.visuals.performance_feedback_images.miss;
-    await showImage(perfImage, feedbackMs);
-    
-    // Phase 6: Monetary Feedback
-    const monetaryLabel = hit ? condLabel : 'NEUTRAL';
-    const monetaryImage = config.visuals.monetary_feedback_images[condMeta[monetaryLabel].magnitude.toString()];
-    const points = hit ? meta.pointsHit : 0;
-    const gainText = `+${points} Cent`;
-    await showImageWithText(monetaryImage, gainText, feedbackMs);
-    
-    // Phase 7: Pause 3
-    await showFixation(pause3Ms);
-    
-    // Update R-Score history
-    if (config.rscore.scope === 'per_condition') {
-        rscoreHist[condLabel].push(hit ? 1 : 0);
-        if (rscoreHist[condLabel].length > config.rscore.window) {
-            rscoreHist[condLabel].shift();
+
+        // Respect max
+        const perMax = config.staircase.per_condition_max_ms[condLabel];
+        const maxCap = perMax !== undefined ? perMax : config.staircase.max_ms;
+        targetMs = Math.min(targetMs, maxCap);
+
+        // Phase 1: Cue — guarded for false early presses
+        const cueResult = await showImageGuarded(cueImage, cueMs);
+        if (fpEnabled && cueResult.falsePressDetected) {
+            logFalsePress(trialIdx, blockIdx, condLabel, 'false_press_cue',
+                cueResult.rt, cueResult.key,
+                cueMs, pause1Ms, pause2Ms, pause3Ms, feedbackMs,
+                targetMsPre, targetMs, rscoreValue);
+            await showWarning(warningText, fpWarningMs);
+            continue;
         }
-    } else {
-        rscoreHist.push(hit ? 1 : 0);
-        if (rscoreHist.length > config.rscore.window) {
-            rscoreHist.shift();
+
+        // Phase 2: Pause 1 — guarded for false early presses
+        const p1Result = await showFixationGuarded(pause1Ms);
+        if (fpEnabled && p1Result.falsePressDetected) {
+            logFalsePress(trialIdx, blockIdx, condLabel, 'false_press_pause1',
+                p1Result.rt, p1Result.key,
+                cueMs, pause1Ms, pause2Ms, pause3Ms, feedbackMs,
+                targetMsPre, targetMs, rscoreValue);
+            await showWarning(warningText, fpWarningMs);
+            continue;
         }
+
+        // Phase 3: Target + Response
+        const responseData = await showTargetAndGetResponse(targetMs);
+        const rt = responseData.rt;
+        const keyname = responseData.key;
+
+        // Phase 4: Pause 2
+        await showFixation(pause2Ms);
+
+        // Determine hit/miss
+        const hit = rt !== null && rt < targetMs;
+
+        // Update staircase
+        stair.update(hit);
+
+        // Calculate points
+        let deltaPoints = 0;
+        if (hit) {
+            deltaPoints = meta.pointsHit;
+        } else {
+            deltaPoints = meta.pointsMiss;
+        }
+        pointsTotal += deltaPoints;
+
+        // Phase 5: Performance Feedback
+        const perfImage = hit ?
+            config.visuals.performance_feedback_images.hit :
+            config.visuals.performance_feedback_images.miss;
+        await showImage(perfImage, feedbackMs);
+
+        // Phase 6: Monetary Feedback
+        const monetaryLabel = hit ? condLabel : 'NEUTRAL';
+        const monetaryImage = config.visuals.monetary_feedback_images[condMeta[monetaryLabel].magnitude.toString()];
+        const points = hit ? meta.pointsHit : 0;
+        const gainText = `+${points} Cent`;
+        await showImageWithText(monetaryImage, gainText, feedbackMs);
+
+        // Phase 7: Pause 3
+        await showFixation(pause3Ms);
+
+        // Update R-Score history
+        if (config.rscore.scope === 'per_condition') {
+            rscoreHist[condLabel].push(hit ? 1 : 0);
+            if (rscoreHist[condLabel].length > config.rscore.window) {
+                rscoreHist[condLabel].shift();
+            }
+        } else {
+            rscoreHist.push(hit ? 1 : 0);
+            if (rscoreHist.length > config.rscore.window) {
+                rscoreHist.shift();
+            }
+        }
+
+        // Log valid trial data
+        csvData.push([
+            expInfo.participant, expInfo.session, new Date().toISOString(),
+            blockIdx, trialIdx, condLabel,
+            meta.valence, meta.magnitude, targetMsPre, targetMs, rt || '', hit ? 1 : 0,
+            pause1Ms, pause2Ms, pause3Ms, cueMs, feedbackMs,
+            deltaPoints, pointsTotal, keyname || '',
+            config.rscore.scope, rscoreValue || '',
+            'valid'
+        ]);
+        break;
     }
-    
-    // Log data
+}
+
+function logFalsePress(trialIdx, blockIdx, condLabel, trialType, rt, keyname,
+                       cueMs, pause1Ms, pause2Ms, pause3Ms, feedbackMs,
+                       targetMsPre, targetMs, rscoreValue) {
+    const meta = condMeta[condLabel];
     csvData.push([
         expInfo.participant, expInfo.session, new Date().toISOString(),
         blockIdx, trialIdx, condLabel,
-        meta.valence, meta.magnitude, targetMsPre, targetMs, rt || '', hit ? 1 : 0,
+        meta.valence, meta.magnitude, targetMsPre, targetMs, rt, 0,
         pause1Ms, pause2Ms, pause3Ms, cueMs, feedbackMs,
-        deltaPoints, pointsTotal, keyname || '',
-        config.rscore.scope, rscoreValue || ''
+        0, pointsTotal, keyname,
+        config.rscore.scope, rscoreValue || '',
+        trialType
     ]);
 }
 
@@ -298,6 +337,86 @@ function showImageWithText(imagePath, text, durationMs) {
             <img src="${imagePath}" class="image-stim">
         `;
         setTimeout(resolve, durationMs);
+    });
+}
+
+function showWarning(text, durationMs) {
+    return new Promise((resolve) => {
+        const display = document.getElementById('display');
+        display.innerHTML = `<div class="warning-text">${text}</div>`;
+        setTimeout(resolve, durationMs);
+    });
+}
+
+function showImageGuarded(imagePath, durationMs) {
+    return new Promise((resolve) => {
+        const display = document.getElementById('display');
+        display.innerHTML = `<img src="${imagePath}" class="image-stim">`;
+        currentKeys.clear();
+        const validKeys = config.task.resp_keys || ['space'];
+        const startTime = performance.now();
+        let resolved = false;
+
+        const check = () => {
+            if (resolved) return;
+            const elapsed = performance.now() - startTime;
+
+            if (currentKeys.size > 0) {
+                for (const key of currentKeys) {
+                    if (validKeys.includes(key) || (key === ' ' && validKeys.includes('space'))) {
+                        resolved = true;
+                        resolve({ falsePressDetected: true, key: key === ' ' ? 'space' : key, rt: Math.round(elapsed) });
+                        return;
+                    }
+                }
+            }
+
+            if (elapsed >= durationMs) {
+                resolved = true;
+                resolve({ falsePressDetected: false });
+                return;
+            }
+
+            requestAnimationFrame(check);
+        };
+
+        requestAnimationFrame(check);
+    });
+}
+
+function showFixationGuarded(durationMs) {
+    return new Promise((resolve) => {
+        const display = document.getElementById('display');
+        display.innerHTML = '<div class="fixation">+</div>';
+        currentKeys.clear();
+        const validKeys = config.task.resp_keys || ['space'];
+        const startTime = performance.now();
+        let resolved = false;
+
+        const check = () => {
+            if (resolved) return;
+            const elapsed = performance.now() - startTime;
+
+            if (currentKeys.size > 0) {
+                for (const key of currentKeys) {
+                    if (validKeys.includes(key) || (key === ' ' && validKeys.includes('space'))) {
+                        resolved = true;
+                        resolve({ falsePressDetected: true, key: key === ' ' ? 'space' : key, rt: Math.round(elapsed) });
+                        return;
+                    }
+                }
+            }
+
+            if (elapsed >= durationMs) {
+                resolved = true;
+                resolve({ falsePressDetected: false });
+                return;
+            }
+
+            requestAnimationFrame(check);
+        };
+
+        requestAnimationFrame(check);
     });
 }
 

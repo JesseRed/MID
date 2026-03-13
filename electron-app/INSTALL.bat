@@ -1,234 +1,152 @@
 @echo off
 setlocal enabledelayedexpansion
-echo ========================================
-echo MID Task - Electron App Installation
-echo ========================================
-echo.
 
-echo [DEBUG] Starting npm detection...
-echo.
+REM Always work from the folder containing this script
+cd /d "%~dp0"
 
-REM Check if npm is available (try bundled portable Node.js first)
+set "LOGFILE=%~dp0install_log.txt"
+echo. > "!LOGFILE!"
+
+call :log "========================================"
+call :log "MID Task - Electron App Installation"
+call :log "========================================"
+call :log "Time: %DATE% %TIME%"
+call :log "Working dir: %CD%"
+call :log ""
+
+REM ------------------------------------------------------------------
+REM Call the real work as a subroutine so this wrapper always reaches
+REM the end (cmd /k) regardless of errors - window stays open.
+REM ------------------------------------------------------------------
+call :main
+goto :always_end
+
+REM ==================== MAIN LOGIC ====================
+:main
+
+REM --- Detect Node.js ---
+call :log "--- Detecting Node.js ---"
+
+set "SCRIPT_DIR=%~dp0"
+if "!SCRIPT_DIR:~-1!"=="\" set "SCRIPT_DIR=!SCRIPT_DIR:~0,-1!"
 set "NPM_CMD=npm"
-set NPM_FOUND=0
+set "NPM_FOUND=0"
 
-echo [DEBUG] Checking for BUNDLED portable Node.js in current folder...
-echo [DEBUG] Current directory = %CD%
-echo.
-
-REM First priority: Check for bundled nodejs-portable in current folder
-echo [DEBUG] Checking path 1 (BUNDLED): nodejs-portable\npm.cmd
-if exist "nodejs-portable\npm.cmd" (
-    echo [DEBUG] ✓ Path 1 EXISTS - BUNDLED version found!
-    set "NPM_CMD=nodejs-portable\npm.cmd"
-    REM Get absolute path for PATH using delayed expansion
-    pushd "nodejs-portable" 2>nul
-    set "NODEJS_DIR=!CD!"
-    popd
-    set NPM_FOUND=1
-    echo Found BUNDLED portable Node.js in electron-app folder
-    echo [DEBUG] NPM_CMD set to: !NPM_CMD!
-    echo [DEBUG] NODEJS_DIR set to: !NODEJS_DIR!
-    echo [DEBUG] NPM_FOUND = !NPM_FOUND!
-    REM Add nodejs-portable to PATH so child processes can find node.exe
-    set "PATH=!NODEJS_DIR!;%PATH%"
-    echo [DEBUG] Added !NODEJS_DIR! to PATH
-) else (
-    echo [DEBUG] ✗ Path 1 does not exist (no bundled version)
-    echo.
-    
-    echo [DEBUG] Checking system PATH for npm...
-    where npm >nul 2>&1
-    if %ERRORLEVEL% EQU 0 (
-        set NPM_FOUND=1
-        echo [DEBUG] ✓ Found npm in system PATH
-        echo Using system npm
-    ) else (
-        echo [DEBUG] ✗ npm not found in system PATH
-        echo.
-        echo [DEBUG] Checking other portable Node.js locations...
-        echo [DEBUG] USERPROFILE = %USERPROFILE%
-        echo.
-        
-        REM Try common portable Node.js locations (check user folder)
-        REM Direct check without intermediate variables to avoid expansion issues
-        echo [DEBUG] Checking path 2: %USERPROFILE%\nodejs-portable\npm.cmd
-        if exist "%USERPROFILE%\nodejs-portable\npm.cmd" (
-        echo [DEBUG] ✓ Path 2 EXISTS!
-        set "NPM_CMD=%USERPROFILE%\nodejs-portable\npm.cmd"
-        set "NODEJS_DIR=%USERPROFILE%\nodejs-portable"
-        set NPM_FOUND=1
-        echo Found portable Node.js in user folder: %USERPROFILE%\nodejs-portable
-        echo [DEBUG] NPM_CMD set to: !NPM_CMD!
-        echo [DEBUG] NODEJS_DIR set to: !NODEJS_DIR!
-        echo [DEBUG] NPM_FOUND = !NPM_FOUND!
-        REM Add nodejs-portable to PATH so child processes can find node.exe
-        set "PATH=!NODEJS_DIR!;%PATH%"
-        echo [DEBUG] Added !NODEJS_DIR! to PATH
-        ) else (
-            echo [DEBUG] ✗ Path 2 check failed
-            echo [DEBUG] Checking if directory exists: %USERPROFILE%\nodejs-portable
-        if exist "%USERPROFILE%\nodejs-portable" (
-            echo [DEBUG] ✓ Directory exists, listing contents:
-            dir /b "%USERPROFILE%\nodejs-portable" 2>nul
-            echo [DEBUG] Re-checking npm.cmd with different methods...
-            REM Method 1: Try using cd and relative path
-            pushd "%USERPROFILE%\nodejs-portable" 2>nul
-            if exist "npm.cmd" (
-                echo [DEBUG] ✓ Found npm.cmd using cd method!
-                set "NPM_CMD=%USERPROFILE%\nodejs-portable\npm.cmd"
-                set "NODEJS_DIR=%USERPROFILE%\nodejs-portable"
-                set NPM_FOUND=1
-                echo Found portable Node.js in user folder: %USERPROFILE%\nodejs-portable
-                echo [DEBUG] NPM_CMD set to: !NPM_CMD!
-                echo [DEBUG] NODEJS_DIR set to: !NODEJS_DIR!
-                echo [DEBUG] NPM_FOUND = !NPM_FOUND!
-                REM Add nodejs-portable to PATH so child processes can find node.exe
-                set "PATH=!NODEJS_DIR!;%PATH%"
-                echo [DEBUG] Added !NODEJS_DIR! to PATH
-            ) else (
-                REM Method 2: Use dir command to check
-                echo [DEBUG] Trying dir command to verify file...
-                dir /b "npm.cmd" >nul 2>&1
-                if !ERRORLEVEL! EQU 0 (
-                    echo [DEBUG] ✓ Found npm.cmd using dir method!
-                    set "NPM_CMD=%USERPROFILE%\nodejs-portable\npm.cmd"
-                    set "NODEJS_DIR=%USERPROFILE%\nodejs-portable"
-                    set NPM_FOUND=1
-                    echo Found portable Node.js in user folder: %USERPROFILE%\nodejs-portable
-                    echo [DEBUG] NPM_CMD set to: !NPM_CMD!
-                    echo [DEBUG] NODEJS_DIR set to: !NODEJS_DIR!
-                    echo [DEBUG] NPM_FOUND = !NPM_FOUND!
-                    REM Add nodejs-portable to PATH so child processes can find node.exe
-                    set "PATH=!NODEJS_DIR!;%PATH%"
-                    echo [DEBUG] Added !NODEJS_DIR! to PATH
-                )
-            )
-            popd
-        ) else (
-            echo [DEBUG] ✗ Directory does not exist
-        )
-        echo.
-        
-        if !NPM_FOUND! EQU 0 (
-            echo [DEBUG] Checking path 3: ..\nodejs-portable\npm.cmd
-            if exist "..\nodejs-portable\npm.cmd" (
-                echo [DEBUG] ✓ Path 3 EXISTS!
-                set "NPM_CMD=..\nodejs-portable\npm.cmd"
-                REM Get absolute path for PATH using delayed expansion
-                pushd "..\nodejs-portable" 2>nul
-                set "NODEJS_DIR=!CD!"
-                popd
-                set NPM_FOUND=1
-                echo Found portable Node.js in parent folder
-                echo [DEBUG] NPM_CMD set to: !NPM_CMD!
-                echo [DEBUG] NODEJS_DIR set to: !NODEJS_DIR!
-                echo [DEBUG] NPM_FOUND = !NPM_FOUND!
-                REM Add nodejs-portable to PATH so child processes can find node.exe
-                set "PATH=!NODEJS_DIR!;%PATH%"
-                echo [DEBUG] Added !NODEJS_DIR! to PATH
-            ) else (
-                echo [DEBUG] ✗ Path 3 does not exist
-                echo.
-                
-                echo [DEBUG] Checking path 4: nodejs-portable\npm.cmd (legacy check)
-                if exist "nodejs-portable\npm.cmd" (
-                    echo [DEBUG] ✓ Path 4 EXISTS! (This should have been caught by path 1)
-                    set "NPM_CMD=nodejs-portable\npm.cmd"
-                    REM Get absolute path for PATH using delayed expansion
-                    pushd "nodejs-portable" 2>nul
-                    set "NODEJS_DIR=!CD!"
-                    popd
-                    set NPM_FOUND=1
-                    echo Found portable Node.js in current folder
-                    echo [DEBUG] NPM_CMD set to: !NPM_CMD!
-                    echo [DEBUG] NODEJS_DIR set to: !NODEJS_DIR!
-                    echo [DEBUG] NPM_FOUND = !NPM_FOUND!
-                    REM Add nodejs-portable to PATH so child processes can find node.exe
-                    set "PATH=!NODEJS_DIR!;%PATH%"
-                    echo [DEBUG] Added !NODEJS_DIR! to PATH
-                ) else (
-                    echo [DEBUG] ✗ Path 4 does not exist
-                )
-            )
-        )
+REM 1. Nested layout: nodejs-portable\node-v*\
+for /d %%D in ("!SCRIPT_DIR!\nodejs-portable\node-v*") do (
+    if exist "%%D\npm.cmd" (
+        if exist "%%D\node_modules\npm\bin\npm-cli.js" (
+            set "NPM_CMD=%%D\npm.cmd"
+            set "NODEJS_DIR=%%D"
+            set "NPM_FOUND=1"
         )
     )
-    echo.
+)
+if "!NPM_FOUND!"=="1" (
+    call :log "Found bundled Node.js (nested): !NODEJS_DIR!"
+    set "PATH=!NODEJS_DIR!;!PATH!"
+    goto :node_detected
 )
 
-echo [DEBUG] Before final check: NPM_FOUND = !NPM_FOUND!, NPM_CMD = !NPM_CMD!
+REM 2. Direct layout: nodejs-portable\npm.cmd + node_modules
+if exist "!SCRIPT_DIR!\nodejs-portable\npm.cmd" (
+    if exist "!SCRIPT_DIR!\nodejs-portable\node_modules\npm\bin\npm-cli.js" (
+        set "NPM_CMD=!SCRIPT_DIR!\nodejs-portable\npm.cmd"
+        set "NODEJS_DIR=!SCRIPT_DIR!\nodejs-portable"
+        set "NPM_FOUND=1"
+        call :log "Found bundled Node.js (direct): !NODEJS_DIR!"
+        set "PATH=!NODEJS_DIR!;!PATH!"
+        goto :node_detected
+    ) else (
+        call :log "WARNING: nodejs-portable\npm.cmd found but node_modules is MISSING."
+        call :log "  The Node.js zip was extracted incompletely."
+        call :log "  Fix: open the zip, enter the node-v20* folder, copy everything"
+        call :log "  into electron-app\nodejs-portable\ (needs node.exe + node_modules\)"
+    )
+)
 
-REM Check if npm was found - use goto to avoid nested if issues
-if "!NPM_FOUND!"=="1" goto npm_found
-if "!NPM_FOUND!"=="0" goto npm_not_found
+REM 3. System PATH
+where npm >nul 2>&1
+if "!ERRORLEVEL!"=="0" (
+    set "NPM_FOUND=1"
+    for /f "delims=" %%N in ('where npm 2^>nul') do (
+        set "NPM_CMD=%%N"
+        goto :got_sys_npm
+    )
+    :got_sys_npm
+    call :log "Found system npm: !NPM_CMD!"
+    goto :node_detected
+)
 
-:npm_not_found
-echo [DEBUG] NPM_FOUND check failed - showing error message
-echo ERROR: npm is not found and no bundled nodejs-portable detected.
-echo.
-echo OPTION 1: Use bundled portable Node.js (RECOMMENDED - NO admin rights!)
-echo   1. Download portable Node.js from:
-echo      https://nodejs.org/dist/v20.11.0/node-v20.11.0-win-x64.zip
-echo      (or latest LTS version)
-echo   2. Extract the contents to: %~dp0nodejs-portable\
-echo      (The folder should contain: node.exe, npm.cmd, etc.)
-echo   3. Run this script again
-echo.
-echo OPTION 2: Install Node.js normally (requires admin rights once)
-echo   - Download from https://nodejs.org/
-echo   - Install and restart terminal
-echo.
-echo OPTION 3: Add Node.js to user PATH (NO admin rights needed!)
-echo   1. Press Win+R, type: sysdm.cpl
-echo   2. Advanced tab ^> Environment Variables
-echo   3. Under "User variables", edit "Path"
-echo   4. Add your Node.js folder (e.g., C:\Users\YourName\nodejs-portable)
-echo   5. Restart command prompt
-echo.
-pause
+call :log "ERROR: No working Node.js found."
+call :log "  Option A: extract node-v20.11.0-win-x64.zip into electron-app\nodejs-portable\"
+call :log "            (place node.exe + npm.cmd + node_modules\ directly inside nodejs-portable)"
+call :log "  Option B: install Node.js from https://nodejs.org/"
 exit /b 1
 
-:npm_found
-echo [DEBUG] NPM found, continuing with installation...
+:node_detected
+call :log ""
 
-REM Verify npm actually works
-echo [DEBUG] Verifying npm works...
-echo [DEBUG] Attempting to run: !NPM_CMD! --version
-call !NPM_CMD! --version
-if %ERRORLEVEL% NEQ 0 (
-    echo.
-    echo ERROR: npm was found but doesn't work properly.
-    echo Path: !NPM_CMD!
-    echo Error code: %ERRORLEVEL%
-    echo.
-    echo [DEBUG] Checking if file exists:
-    if exist "!NPM_CMD!" (
-        echo [DEBUG] ✓ File exists
-    ) else (
-        echo [DEBUG] ✗ File does NOT exist at: !NPM_CMD!
-    )
-    echo.
-    echo Please check that Node.js is properly extracted and npm.cmd is executable.
-    pause
+REM --- Verify npm runs ---
+call :log "--- Verifying npm ---"
+call "!NPM_CMD!" --version >> "!LOGFILE!" 2>&1
+if "!ERRORLEVEL!"=="0" (
+    for /f %%V in ('"!NPM_CMD!" --version 2^>nul') do call :log "npm version: %%V"
+) else (
+    call :log "ERROR: npm failed to execute. Node.js may still be incomplete."
     exit /b 1
 )
-echo [DEBUG] ✓ npm verified successfully!
+
+REM --- npm install ---
+call :log ""
+call :log "--- Installing dependencies ---"
+call :log "Target directory: %CD%"
+call :log "(this can take several minutes on first run)"
+echo.
+echo Installing dependencies... (output below + in install_log.txt)
 echo.
 
-echo Installing dependencies...
-echo This may take a few minutes on first run.
-echo.
+call "!NPM_CMD!" install 2>&1
+set "INSTALL_ERR=!ERRORLEVEL!"
 
-call !NPM_CMD! install
+call :log ""
+if "!INSTALL_ERR!"=="0" (
+    call :log "npm install exit code: 0 (success)"
+) else (
+    call :log "npm install exit code: !INSTALL_ERR! (ERROR)"
+    call :log "See output above for npm error details."
+    exit /b 1
+)
 
-echo.
-echo ========================================
-echo Installation complete!
-echo ========================================
-echo.
-echo To run the app, double-click: START.bat
-echo To build Windows installer, double-click: BUILD.bat
-echo.
-pause
+if not exist "node_modules" (
+    call :log "ERROR: node_modules folder was NOT created - installation failed."
+    exit /b 1
+)
 
+call :log "node_modules folder created: OK"
+call :log ""
+call :log "========================================"
+call :log "Installation SUCCESSFUL"
+call :log "========================================"
+call :log "Next: run START.bat to launch the app"
+call :log "      or BUILD_PORTABLE.bat to build an .exe"
+exit /b 0
+
+REM ==================== HELPERS ====================
+:log
+echo %~1
+echo %~1 >> "!LOGFILE!"
+exit /b 0
+
+REM ==================== ALWAYS END ====================
+:always_end
+echo.
+if "!ERRORLEVEL!"=="0" (
+    echo === DONE - see install_log.txt for full log ===
+) else (
+    echo === FAILED - see install_log.txt for details ===
+    echo Log file: %~dp0install_log.txt
+)
+echo.
+echo This window will stay open. Press Ctrl+C or close it when finished.
+cmd /k

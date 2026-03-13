@@ -1,130 +1,144 @@
 @echo off
 setlocal enabledelayedexpansion
-echo ========================================
-echo MID Task - Building Portable Executable
-echo ========================================
-echo.
-echo This creates a standalone .exe that runs WITHOUT npm/Node.js!
-echo No installation needed - just copy and run!
-echo.
 
-REM Check if npm is available (try bundled portable Node.js first)
-set NPM_CMD=npm
-set NPM_FOUND=0
-set NODEJS_DIR=
+cd /d "%~dp0"
 
-REM First priority: Check for bundled nodejs-portable in current folder
-if exist "nodejs-portable\npm.cmd" (
-    set "NPM_CMD=nodejs-portable\npm.cmd"
-    REM Get absolute path for PATH using delayed expansion
-    pushd "nodejs-portable" 2>nul
-    set "NODEJS_DIR=!CD!"
-    popd
-    set NPM_FOUND=1
-    echo Found BUNDLED portable Node.js in electron-app folder
-    echo Adding to PATH: !NODEJS_DIR!
-    set "PATH=!NODEJS_DIR!;%PATH%"
-) else (
-    REM Try system PATH
-    where npm >nul 2>&1
-    if %ERRORLEVEL% EQU 0 (
-        set NPM_FOUND=1
-        echo Using system npm
-    ) else (
-        REM Try common portable Node.js locations
-        if exist "%USERPROFILE%\nodejs-portable\npm.cmd" (
-            set "NODEJS_DIR=%USERPROFILE%\nodejs-portable"
-            set "NPM_CMD=%USERPROFILE%\nodejs-portable\npm.cmd"
-            set NPM_FOUND=1
-            echo Found portable Node.js in user folder: %USERPROFILE%\nodejs-portable
-            set "PATH=!NODEJS_DIR!;%PATH%"
-        ) else if exist "..\nodejs-portable\npm.cmd" (
-            set "NPM_CMD=..\nodejs-portable\npm.cmd"
-            REM Get absolute path for PATH using delayed expansion
-            pushd "..\nodejs-portable" 2>nul
-            set "NODEJS_DIR=!CD!"
-            popd
-            set NPM_FOUND=1
-            echo Found portable Node.js in parent folder
-            set "PATH=!NODEJS_DIR!;%PATH%"
+set "LOGFILE=%~dp0build_log.txt"
+echo. > "!LOGFILE!"
+
+call :log "========================================"
+call :log "MID Task - Building Portable Executable"
+call :log "========================================"
+call :log "Time: %DATE% %TIME%"
+call :log "Working dir: %CD%"
+call :log ""
+
+call :main
+goto :always_end
+
+REM ==================== MAIN LOGIC ====================
+:main
+
+call :log "--- Detecting Node.js ---"
+set "SCRIPT_DIR=%~dp0"
+if "!SCRIPT_DIR:~-1!"=="\" set "SCRIPT_DIR=!SCRIPT_DIR:~0,-1!"
+set "NPM_CMD=npm"
+set "NPM_FOUND=0"
+
+REM 1. Nested layout
+for /d %%D in ("!SCRIPT_DIR!\nodejs-portable\node-v*") do (
+    if exist "%%D\npm.cmd" (
+        if exist "%%D\node_modules\npm\bin\npm-cli.js" (
+            set "NPM_CMD=%%D\npm.cmd"
+            set "NODEJS_DIR=%%D"
+            set "NPM_FOUND=1"
         )
     )
 )
-
-if %NPM_FOUND% EQU 0 (
-    echo ERROR: npm is not found and no bundled nodejs-portable detected.
-    echo.
-    echo OPTION 1: Use bundled portable Node.js (RECOMMENDED - NO admin rights!)
-    echo   1. Download portable Node.js from:
-    echo      https://nodejs.org/dist/v20.11.0/node-v20.11.0-win-x64.zip
-    echo      (or latest LTS version)
-    echo   2. Extract the contents to: %~dp0nodejs-portable\
-    echo      (The folder should contain: node.exe, npm.cmd, etc.)
-    echo   3. Run this script again
-    echo.
-    echo OPTION 2: Install Node.js normally (requires admin rights once)
-    echo   - Download from https://nodejs.org/
-    echo   - Install and restart terminal
-    echo.
-    pause
-    exit /b 1
+if "!NPM_FOUND!"=="1" (
+    call :log "Found bundled Node.js (nested): !NODEJS_DIR!"
+    set "PATH=!NODEJS_DIR!;!PATH!"
+    goto :node_detected
 )
 
-REM Verify npm actually works
-echo Verifying npm...
-call %NPM_CMD% --version >nul 2>&1
-if %ERRORLEVEL% NEQ 0 (
-    echo ERROR: npm was found but doesn't work properly.
-    echo Path: %NPM_CMD%
-    echo.
-    echo Please check that Node.js is properly extracted and npm.cmd is executable.
-    pause
+REM 2. Direct layout
+if exist "!SCRIPT_DIR!\nodejs-portable\node_modules\npm\bin\npm-cli.js" (
+    set "NPM_CMD=!SCRIPT_DIR!\nodejs-portable\npm.cmd"
+    set "NODEJS_DIR=!SCRIPT_DIR!\nodejs-portable"
+    set "NPM_FOUND=1"
+    call :log "Found bundled Node.js (direct): !NODEJS_DIR!"
+    set "PATH=!NODEJS_DIR!;!PATH!"
+    goto :node_detected
+)
+
+REM 3. System PATH
+where npm >nul 2>&1
+if "!ERRORLEVEL!"=="0" (
+    set "NPM_FOUND=1"
+    for /f "delims=" %%N in ('where npm 2^>nul') do (
+        set "NPM_CMD=%%N"
+        goto :got_sys_npm
+    )
+    :got_sys_npm
+    call :log "Found system npm: !NPM_CMD!"
+    goto :node_detected
+)
+
+call :log "ERROR: No working Node.js found. Run INSTALL.bat first."
+exit /b 1
+
+:node_detected
+call :log ""
+
+REM --- Verify npm ---
+call "!NPM_CMD!" --version >> "!LOGFILE!" 2>&1
+if not "!ERRORLEVEL!"=="0" (
+    call :log "ERROR: npm failed to run."
     exit /b 1
 )
-echo npm verified successfully!
-echo.
+for /f %%V in ('"!NPM_CMD!" --version 2^>nul') do call :log "npm version: %%V"
 
-REM Check if node_modules exists (dependencies installed)
+REM --- Ensure dependencies are installed ---
 if not exist "node_modules" (
-    echo WARNING: Dependencies not found!
+    call :log ""
+    call :log "node_modules not found - running npm install first..."
     echo.
     echo Installing dependencies first...
     echo.
-    call %NPM_CMD% install
-    if %ERRORLEVEL% NEQ 0 (
-        echo.
-        echo ERROR: Failed to install dependencies.
-        pause
+    call "!NPM_CMD!" install 2>&1
+    if not "!ERRORLEVEL!"=="0" (
+        call :log "ERROR: npm install failed."
         exit /b 1
     )
+    if not exist "node_modules" (
+        call :log "ERROR: node_modules still missing after install."
+        exit /b 1
+    )
+    call :log "npm install OK."
 )
 
-echo Building portable executable...
-echo This may take several minutes...
+REM --- Build ---
+call :log ""
+call :log "--- Building portable executable ---"
+call :log "(this can take several minutes)"
+echo.
+echo Building... (output below + in build_log.txt)
 echo.
 
-call %NPM_CMD% run build-portable
+call "!NPM_CMD!" run build-portable 2>&1
+set "BUILD_ERR=!ERRORLEVEL!"
 
-if %ERRORLEVEL% EQU 0 (
-    echo.
-    echo ========================================
-    echo Build complete!
-    echo ========================================
-    echo.
-    echo The portable executable is located in: dist\
-    echo File: MID Task X.X.X.exe
-    echo.
-    echo This .exe file:
-    echo - Runs WITHOUT npm or Node.js
-    echo - Requires NO installation
-    echo - Can be copied to any Windows PC
-    echo - Runs without admin rights
-    echo.
+call :log ""
+if "!BUILD_ERR!"=="0" (
+    call :log "Build exit code: 0 (success)"
+    if exist "dist" (
+        call :log "Output files in dist\:"
+        for %%F in ("dist\*.exe") do call :log "  %%F"
+    )
+    call :log ""
+    call :log "========================================"
+    call :log "Build SUCCESSFUL"
+    call :log "========================================"
+    call :log "Copy dist\MID Task*.exe to any Windows PC - no installation needed."
 ) else (
-    echo.
-    echo ERROR: Build failed!
-    echo.
+    call :log "Build exit code: !BUILD_ERR! (ERROR)"
+    call :log "See output above for details."
+    exit /b 1
 )
+exit /b 0
 
-pause
+REM ==================== HELPERS ====================
+:log
+echo %~1
+echo %~1 >> "!LOGFILE!"
+exit /b 0
 
+REM ==================== ALWAYS END ====================
+:always_end
+echo.
+if exist "!LOGFILE!" (
+    echo === Log saved to: %~dp0build_log.txt ===
+)
+echo.
+echo This window will stay open. Press Ctrl+C or close it when finished.
+cmd /k
